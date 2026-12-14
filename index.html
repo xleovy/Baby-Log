@@ -45,10 +45,25 @@ li:first-child{border-top:0}
 .tm{font-weight:900;width:78px;flex:none}
 .what{flex:1}
 .empty{color:var(--soft);padding:16px 0}
+#lock{position:fixed;inset:0;z-index:9;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:24px;text-align:center}
+#lock[hidden]{display:none}
+#lock h1{font-size:30px}
+#dots{display:flex;gap:14px}
+#dots i{width:18px;height:18px;border-radius:50%;border:2px solid var(--ink)}
+#dots i.on{background:var(--ink)}
+#pad{display:grid;grid-template-columns:repeat(3,72px);gap:14px}
+#pad button{width:72px;height:72px;border-radius:50%;border:0;background:var(--card);color:var(--ink);font:800 26px Nunito,sans-serif;box-shadow:0 2px 0 var(--line);cursor:pointer}
+#pad button:active{background:var(--line)}
+#pad button.blank{visibility:hidden}
+#lockmsg{min-height:24px;font-weight:700;color:var(--temp)}
+.shake{animation:sh .35s}@keyframes sh{25%{transform:translateX(-8px)}75%{transform:translateX(8px)}}
+#lockbtn{background:none;border:0;color:var(--soft);font:700 14px Nunito,sans-serif;text-decoration:underline;cursor:pointer;min-height:44px}
+@media(prefers-reduced-motion:reduce){.shake{animation:none}}
 @media(prefers-reduced-motion:reduce){.btn{transition:none}}
 </style>
 </head>
 <body>
+<div id="lock"><h1>Baby daily log</h1><div>Enter the 6 digit passcode</div><div id="dots"><i></i><i></i><i></i><i></i><i></i><i></i></div><div id="lockmsg"></div><div id="pad"><button data-k="1">1</button><button data-k="2">2</button><button data-k="3">3</button><button data-k="4">4</button><button data-k="5">5</button><button data-k="6">6</button><button data-k="7">7</button><button data-k="8">8</button><button data-k="9">9</button><button class="blank" tabindex="-1"></button><button data-k="0">0</button><button data-k="del" aria-label="Delete">⌫</button></div></div>
 <header>
   <div><h1>Baby daily log</h1><div id="now">Loading…</div></div>
   <button id="undo" disabled aria-label="Undo last entry">Undo</button>
@@ -63,6 +78,7 @@ li:first-child{border-top:0}
   <div id="bar">Tap a button to record the time.</div>
   <div id="log"><p class="empty">Connecting…</p></div>
   <p style="color:var(--soft);font-size:13px;margin-top:24px">Tip: add this page to your phone home screen so it opens like an app.</p>
+  <button id="lockbtn">Lock this device</button>
 </main>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
@@ -137,22 +153,53 @@ $('undo').onclick=async()=>{
 };
 
 const FAMILY=(window.FAMILY_CODE||'').trim();
-if(!/^[A-Za-z0-9_-]{16,}$/.test(FAMILY)){
-  $('log').innerHTML='<p class="empty">App is not set up yet (family code missing in config.js).</p>';
-}else if(!window.firebase||!window.FIREBASE_CONFIG||!FIREBASE_CONFIG.projectId||FIREBASE_CONFIG.projectId==='PASTE_HERE'){
-  $('log').innerHTML='<p class="empty">App is not set up yet (Firebase settings missing in config.js).</p>';
-}else{
-  firebase.initializeApp(FIREBASE_CONFIG);
-  const fs=firebase.firestore();
-  try{fs.enablePersistence({synchronizeTabs:true}).catch(()=>{})}catch(e){}
-  const c=fs.collection('families').doc(FAMILY).collection('log');
+const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}},del(k){try{localStorage.removeItem(k)}catch(e){}}};
+async function derive(pin){
+  const buf=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(FAMILY+':'+pin));
+  return [...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,'0')).join('').slice(0,32);
+}
+let fs=null,unsub=null;
+function setupFirebase(){
+  if(fs)return true;
+  if(!/^[A-Za-z0-9_-]{16,}$/.test(FAMILY)||!window.firebase||!window.FIREBASE_CONFIG||!FIREBASE_CONFIG.projectId||FIREBASE_CONFIG.projectId==='PASTE_HERE'){
+    $('lockmsg').textContent='App is not set up yet (config.js).';return false}
+  firebase.initializeApp(FIREBASE_CONFIG);fs=firebase.firestore();return true;
+}
+function start(key){
+  const c=fs.collection('families').doc(key).collection('log');
   col={doc:id=>c.doc(id)};db=fs;
+  $('lock').hidden=true;
   const timer=setTimeout(()=>{if(!entries.length)$('log').innerHTML='<p class="empty">Still connecting. Check your internet connection.</p>'},10000);
-  c.orderBy('t','desc').limit(1000).onSnapshot(snap=>{
+  unsub=c.orderBy('t','desc').limit(1000).onSnapshot(snap=>{
     clearTimeout(timer);
-    entries=snap.docs.map(s=>({id:s.id,...s.data()}));
+    entries=snap.docs.filter(s=>s.id!=='_check').map(s=>({id:s.id,...s.data()}));
     render();
   },err=>{clearTimeout(timer);$('log').innerHTML='<p class="empty">Could not load the log: '+esc(err.message)+'</p>'});
+}
+let pin='',checking=false;
+function dots(){[...$('dots').children].forEach((d,i)=>d.classList.toggle('on',i<pin.length))}
+async function tryPin(){
+  checking=true;$('lockmsg').textContent='Checking…';
+  try{
+    const key=await derive(pin);
+    const snap=await fs.collection('families').doc(key).collection('log').doc('_check').get({source:'server'});
+    if(snap.exists){store.set('babylogKey',key);$('lockmsg').textContent='';start(key)}
+    else{$('lockmsg').textContent='Wrong passcode, please try again.';$('dots').classList.remove('shake');void $('dots').offsetWidth;$('dots').classList.add('shake')}
+  }catch(e){$('lockmsg').textContent='No internet connection. Please try again.'}
+  pin='';dots();checking=false;
+}
+$('pad').onclick=e=>{
+  const k=e.target.dataset&&e.target.dataset.k;if(!k||checking)return;
+  if(k==='del')pin=pin.slice(0,-1);else if(pin.length<6)pin+=k;
+  dots();if(pin.length===6)tryPin();
+};
+document.addEventListener('keydown',e=>{if($('lock').hidden||checking)return;
+  if(/^[0-9]$/.test(e.key)&&pin.length<6){pin+=e.key;dots();if(pin.length===6)tryPin()}
+  else if(e.key==='Backspace'){pin=pin.slice(0,-1);dots()}});
+$('lockbtn').onclick=()=>{store.del('babylogKey');location.reload()};
+if(setupFirebase()){
+  const saved=store.get('babylogKey');
+  if(saved&&/^[0-9a-f]{32}$/.test(saved))start(saved);
 }
 }
 </script>
