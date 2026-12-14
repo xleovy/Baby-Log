@@ -197,6 +197,7 @@ document.addEventListener('keydown',e=>{if($('lock').hidden||checking)return;
   if(/^[0-9]$/.test(e.key)&&pin.length<6){pin+=e.key;dots();if(pin.length===6)tryPin()}
   else if(e.key==='Backspace'){pin=pin.slice(0,-1);dots()}});
 $('lockbtn').onclick=()=>{store.del('babylogKey');location.reload()};
+if('serviceWorker' in navigator){navigator.serviceWorker.register('sw.js').catch(()=>{})}
 if(setupFirebase()){
   const saved=store.get('babylogKey');
   if(saved&&/^[0-9a-f]{32}$/.test(saved))start(saved);
